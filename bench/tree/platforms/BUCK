@@ -1,0 +1,9 @@
+load("@prelude//platforms:defs.bzl", "host_configuration")
+load(":defs.bzl", "cache_execution_platform")
+
+cache_execution_platform(
+    name = "cache",
+    cpu_configuration = host_configuration.cpu,
+    os_configuration = host_configuration.os,
+    visibility = ["PUBLIC"],
+)
