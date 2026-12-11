@@ -19,7 +19,7 @@ tikv-jemallocator = "0.7.0"
 
 # Tests and examples drive the server with tonic, the client stack buck2 uses.
 [dev-dependencies]
-bazel-remote-apis = "0.27.0"
+bazel-remote-apis = "0.31.0"
 http = "1.4.2"
 http-body-util = "0.1.3"
 hyper = { version = "1.10.1", features = ["http2", "server"] }
