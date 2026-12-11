@@ -11,6 +11,15 @@ ByteStream `Read`/`Write`/`QueryWriteStatus`, and
 `GetActionResult`/`UpdateActionResult`. It has no HTTP
 API, no cloud backends, no Execution service and no `GetTree`.
 
+## Install
+
+Download the archive for your platform from
+[Releases](https://github.com/gilescope/bazuck-local/releases): macOS, Linux (static
+musl) and Windows, each for x86_64 and arm64. `SHA256SUMS` lists every archive's hash,
+and each one carries a build provenance attestation:
+`gh attestation verify <archive> -R gilescope/bazuck-local`. Or build from source with
+`cargo install --git https://github.com/gilescope/bazuck-local --locked`.
+
 ## Run
 
 ```sh
