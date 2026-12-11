@@ -184,6 +184,16 @@ Results on an M-series Mac, bazel-remote 2.6.4, medians of 5 (2026-12-11):
 - Tried and rejected, because there was no measurable gain: 4 MiB read chunks, a
   16 MiB batch limit, more read-ahead per stream, and 16 MiB HTTP/2 receive windows.
 
+## Release
+
+CI cannot run the tests on macOS (it only cross-builds there), so a release starts
+on a Mac:
+
+1. On a Mac, at the commit to release: `cargo test --locked` passes.
+2. Bump `version` in `Cargo.toml` and merge it.
+3. Tag that commit `v<version>` and push the tag. The `release` workflow builds the six
+   archives and publishes them; it refuses a tag that does not match `Cargo.toml`.
+
 ## Provenance
 
 The store and RPC layer started as a copy of
