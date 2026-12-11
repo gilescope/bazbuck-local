@@ -1,9 +1,9 @@
-# bazuck-local
+# bazbuck-local
 
 A local, cache-only [REAPI](https://github.com/bazelbuild/remote-apis) server for
 buck2 and Bazel. It replaces [bazel-remote](https://github.com/buchgr/bazel-remote) when the
-build and the cache run on the same machine. CI builds and tests it on macOS, Linux and
-Windows.
+build and the cache run on the same machine. CI tests it on Linux and Windows and
+cross-builds macOS (hosted macOS runners are scarce); macOS tests run locally.
 
 It serves the RPCs buck2 and Bazel use against a cache-only remote:
 `GetCapabilities`, `FindMissingBlobs`, `BatchUpdateBlobs`, `BatchReadBlobs`,
@@ -11,18 +11,27 @@ ByteStream `Read`/`Write`/`QueryWriteStatus`, and
 `GetActionResult`/`UpdateActionResult`. It has no HTTP
 API, no cloud backends, no Execution service and no `GetTree`.
 
+## Install
+
+Download the archive for your platform from
+[Releases](https://github.com/gilescope/bazbuck-local/releases): macOS, Linux (static
+musl) and Windows, each for x86_64 and arm64. `SHA256SUMS` lists every archive's hash,
+and each one carries a build provenance attestation:
+`gh attestation verify <archive> -R gilescope/bazbuck-local`. Or build from source with
+`cargo install --git https://github.com/gilescope/bazbuck-local --locked`.
+
 ## Run
 
 ```sh
 cargo build --release
-target/release/bazuck-local --listen 127.0.0.1:9092 \
-  --dir ~/.cache/bazuck-local --max-size 50G
+target/release/bazbuck-local --listen 127.0.0.1:9092 \
+  --dir ~/.cache/bazbuck-local --max-size 50G
 ```
 
 | flag          | default                 | meaning                                   |
 | ------------- | ----------------------- | ----------------------------------------- |
 | `--listen`    | `127.0.0.1:9092`        | gRPC address; loopback only (no TLS/auth) |
-| `--dir`       | `~/.cache/bazuck-local` | store directory (created `0700`)          |
+| `--dir`       | `~/.cache/bazbuck-local` | store directory (created `0700`)          |
 | `--max-size`  | `50G`                   | evict least-recently-used above this      |
 | `--max-blob`  | `8G`                    | refuse larger uploads                     |
 | `--max-batch` | `4M`                    | advertised `max_batch_total_size_bytes`   |
@@ -104,7 +113,7 @@ the remote downloader and compression are not served.
 
 buck2's OSS client always moves blob bytes over TCP gRPC into `buck-out`. It has no
 Unix socket, and its shared-CAS reflink path is only in Meta's internal build
-(`fbcode_build`). A server can't make buck2 clone files, so bazuck-local doesn't try.
+(`fbcode_build`). A server can't make buck2 clone files, so bazbuck-local doesn't try.
 The gains come from the server side: no per-request disk probes, no GC, and hashing
 only data it is about to store.
 
@@ -112,18 +121,18 @@ only data it is about to store.
 
 ```sh
 bench/run.py bazel-remote   # baseline
-bench/run.py bazuck-local    # needs cargo build --release
+bench/run.py bazbuck-local    # needs cargo build --release
 ```
 
 The synthetic tree is in [`bench/tree`](bench/tree): N actions, each writing SIZE bytes.
 Each server gets a cold build, then warm builds after `buck2 clean` with `-M none`
 (cache lookups only) and `-M all` (every output downloaded). A warm build must be 100%
 cache hits or the run aborts. A ladder over N gives the per-action slope and the
-per-build intercept. Results go to `~/data/bazuck-local-bench/`.
+per-build intercept. Results go to `~/data/bazbuck-local-bench/`.
 
 Results on an M-series Mac, bazel-remote 2.6.4, medians of 5 (2026-12-11):
 
-| arm                         | bazel-remote | bazuck-local |
+| arm                         | bazel-remote | bazbuck-local |
 | --------------------------- | ------------ | ----------- |
 | cold, per action            | 18.9 ms      | 2.4 ms      |
 | cold, n=1600                | 30.2 s       | 4.3 s       |
@@ -174,6 +183,16 @@ Results on an M-series Mac, bazel-remote 2.6.4, medians of 5 (2026-12-11):
   warm `-M all` 2.60 → 2.12 s, but 32 × 16 MiB 1.01 → 1.74 s. Default kept.
 - Tried and rejected, because there was no measurable gain: 4 MiB read chunks, a
   16 MiB batch limit, more read-ahead per stream, and 16 MiB HTTP/2 receive windows.
+
+## Release
+
+CI cannot run the tests on macOS (it only cross-builds there), so a release starts
+on a Mac:
+
+1. On a Mac, at the commit to release: `cargo test --locked` passes.
+2. Bump `version` in `Cargo.toml` and merge it.
+3. Tag that commit `v<version>` and push the tag. The `release` workflow builds the six
+   archives and publishes them; it refuses a tag that does not match `Cargo.toml`.
 
 ## Provenance
 

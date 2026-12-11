@@ -29,7 +29,7 @@ impl Key {
     /// Parse 64 hex digits, either case. `None` for anything else.
     ///
     /// ```
-    /// use bazuck_local::digest::{Key, EMPTY};
+    /// use bazbuck_local::digest::{Key, EMPTY};
     /// let h = "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855";
     /// assert_eq!(Key::parse_hex(h), Some(EMPTY));
     /// assert_eq!(Key::parse_hex(&h[1..]), None);

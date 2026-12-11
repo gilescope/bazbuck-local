@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A/B bench (buck2 only): buck2 against a localhost REAPI cache (bazel-remote or bazuck-local).
+"""A/B bench (buck2 only): buck2 against a localhost REAPI cache (bazel-remote or bazbuck-local).
 
 Each config is a (n actions, bytes per output) point on the synthetic tree in
 bench/tree. Per config: one cold build (misses + uploads), then R warm builds
@@ -11,9 +11,9 @@ intercept; the bytes ladder gives throughput. Every warm build must be 100%
 cache hits or the run aborts - a partial hit measures the wrong thing.
 
 Usage: bench/run.py SERVER [--reps R] [--quick]
-  SERVER: bazel-remote | bazuck-local (built with `cargo build --release`)
-  BAZUCK_LOCAL_ARGS: extra bazuck-local flags, for A/B runs (e.g. "--chunk 4M")
-  BAZUCK_LOCAL_BIN: binary to run instead of target/release/bazuck-local (A/B builds)
+  SERVER: bazel-remote | bazbuck-local (built with `cargo build --release`)
+  BAZBUCK_LOCAL_ARGS: extra bazbuck-local flags, for A/B runs (e.g. "--chunk 4M")
+  BAZBUCK_LOCAL_BIN: binary to run instead of target/release/bazbuck-local (A/B builds)
   BUCK2_RE_EXTRA: extra [buck2_re_client] lines, `;`-separated, to A/B buck2's
     own client settings (e.g. "max_concurrency_per_connection = 4")
 """
@@ -37,7 +37,7 @@ SRC_TREE = ROOT / "tree"
 TREE = SRC_TREE  # replaced by a scratch copy in main()
 ISO = "bench"
 PORT = 9192
-OUT_DIR = Path.home() / "data" / "bazuck-local-bench"
+OUT_DIR = Path.home() / "data" / "bazbuck-local-bench"
 
 COUNT_LADDER = [(100, 4096), (400, 4096), (1600, 4096)]
 BYTES_LADDER = [(32, 1 << 20), (32, 16 << 20)]
@@ -52,10 +52,10 @@ def server_cmd(kind: str, store: Path) -> list[str]:
             f"--grpc_address=127.0.0.1:{PORT}",
             f"--http_address=127.0.0.1:{PORT + 1}",
         ]
-    if kind == "bazuck-local":
-        default = ROOT.parent / "target" / "release" / "bazuck-local"
-        exe = os.environ.get("BAZUCK_LOCAL_BIN", str(default))
-        extra = os.environ.get("BAZUCK_LOCAL_ARGS", "").split()
+    if kind == "bazbuck-local":
+        default = ROOT.parent / "target" / "release" / "bazbuck-local"
+        exe = os.environ.get("BAZBUCK_LOCAL_BIN", str(default))
+        extra = os.environ.get("BAZBUCK_LOCAL_ARGS", "").split()
         return [
             str(exe),
             "--listen",
@@ -66,7 +66,7 @@ def server_cmd(kind: str, store: Path) -> list[str]:
             "50G",
             *extra,
         ]
-    sys.exit(f"unknown server {kind!r}: expected bazel-remote or bazuck-local")
+    sys.exit(f"unknown server {kind!r}: expected bazel-remote or bazbuck-local")
 
 
 def wait_port(

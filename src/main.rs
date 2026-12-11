@@ -1,4 +1,4 @@
-//! `bazuck-local` binary: CLI, listener, evictor, stats line.
+//! `bazbuck-local` binary: CLI, listener, evictor, stats line.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -6,17 +6,17 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bazuck_local::error::{Context, Result};
-use bazuck_local::rpc::{Cache, Config, RpcStats};
-use bazuck_local::store::Store;
-use bazuck_local::{bail, ensure, h2, parse_size};
+use bazbuck_local::error::{Context, Result};
+use bazbuck_local::rpc::{Cache, Config, RpcStats};
+use bazbuck_local::store::Store;
+use bazbuck_local::{bail, ensure, h2, parse_size};
 
 const USAGE: &str = "\
-usage: bazuck-local [--listen ADDR] [--dir DIR] [--max-size SIZE] [--max-blob SIZE]
+usage: bazbuck-local [--listen ADDR] [--dir DIR] [--max-size SIZE] [--max-blob SIZE]
                    [--max-batch SIZE] [--chunk SIZE]
 
   --listen     gRPC address, loopback only (default 127.0.0.1:9092)
-  --dir        store directory           (default ~/.cache/bazuck-local)
+  --dir        store directory           (default ~/.cache/bazbuck-local)
   --max-size   evict LRU above this      (default 50G)
   --max-blob   refuse larger uploads     (default 8G)
   --max-batch  advertised batch limit    (default 4M)
@@ -38,7 +38,7 @@ fn parse_args() -> Result<Args> {
             .map(PathBuf::from)
             .unwrap_or_default()
             .join(".cache")
-            .join("bazuck-local"),
+            .join("bazbuck-local"),
         max_size: 50 << 30,
         cfg: Config::default(),
     };
@@ -63,7 +63,7 @@ fn parse_args() -> Result<Args> {
                 // Unauthenticated and unencrypted by design: loopback only.
                 ensure!(
                     a.listen.ip().is_loopback(),
-                    "--listen {val}: not a loopback address. bazuck-local has no TLS or auth \
+                    "--listen {val}: not a loopback address. bazbuck-local has no TLS or auth \
                      and must only be reachable from this machine; use 127.0.0.1:PORT or [::1]:PORT"
                 );
             }
@@ -99,7 +99,7 @@ async fn serve(a: Args) -> Result<()> {
     let store = tokio::task::spawn_blocking(move || Store::open(dir, max)).await??;
     let (cas, ac) = store.counts();
     eprintln!(
-        "[bazuck-local] indexed {cas} blobs + {ac} actions, {} MiB of {} MiB, in {:?}",
+        "[bazbuck-local] indexed {cas} blobs + {ac} actions, {} MiB of {} MiB, in {:?}",
         store.used() >> 20,
         a.max_size >> 20,
         t.elapsed()
@@ -114,13 +114,13 @@ async fn serve(a: Args) -> Result<()> {
     let svc = Arc::new(Cache::new(store.clone(), stats.clone(), a.cfg));
     let server = tokio::spawn(h2::serve(listener, svc, shutdown(), Duration::from_secs(5)));
     h2::self_check(addr, Duration::from_secs(30)).await?;
-    eprintln!("[bazuck-local] serving grpc://{addr} ({:?})", a.cfg);
+    eprintln!("[bazbuck-local] serving grpc://{addr} ({:?})", a.cfg);
 
     tokio::spawn(stats_line(store.clone(), stats.clone()));
     server.await?;
     // Write-behind: acknowledged small blobs still in RAM go to disk now.
     tokio::task::spawn_blocking(move || store.flush()).await?;
-    eprintln!("[bazuck-local] shut down; {}", stats.report());
+    eprintln!("[bazbuck-local] shut down; {}", stats.report());
     Ok(())
 }
 
@@ -162,7 +162,7 @@ async fn stats_line(store: Arc<Store>, s: Arc<RpcStats>) {
             store.stats.evicted.load(Relaxed),
         );
         if line != last {
-            eprintln!("[bazuck-local] {line}");
+            eprintln!("[bazbuck-local] {line}");
             last = line;
         }
     }

@@ -4,12 +4,12 @@
 
 use std::sync::Arc;
 
+use bazbuck_local::digest::Dig;
+use bazbuck_local::h2;
+use bazbuck_local::rpc::{Cache, Config, RpcStats};
+use bazbuck_local::store::Store;
 use bazel_remote_apis::build::bazel::remote::execution::v2 as re;
 use bazel_remote_apis::google::bytestream as bs;
-use bazuck_local::digest::Dig;
-use bazuck_local::h2;
-use bazuck_local::rpc::{Cache, Config, RpcStats};
-use bazuck_local::store::Store;
 use tonic::transport::Channel;
 
 struct Rig {
