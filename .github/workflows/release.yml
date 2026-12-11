@@ -72,7 +72,7 @@ jobs:
       - name: smoke test
         if: "!contains(matrix.target, 'apple')"
         run: |
-          exe=target/$TARGET/release/bazuck-local
+          exe=target/$TARGET/release/bazbuck-local
           [[ "$TARGET" == *windows* ]] && exe+=.exe
           "$exe" --help
       - name: pack

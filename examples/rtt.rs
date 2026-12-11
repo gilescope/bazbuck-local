@@ -13,9 +13,9 @@
 
 use std::time::Instant;
 
+use bazbuck_local::digest::Dig;
 use bazel_remote_apis::build::bazel::remote::execution::v2 as re;
 use bazel_remote_apis::google::bytestream as bs;
-use bazuck_local::digest::Dig;
 
 fn pct(v: &mut [u128], p: usize) -> f64 {
     v.sort_unstable();

@@ -4,7 +4,7 @@
 //! `cargo run --release --example floor -- tcp`   raw 64-byte TCP ping-pong
 //! `cargo run --release --example floor -- h2`    bare hyper HTTP/2 server with a
 //!     canned gRPC GetCapabilities reply, measured with the tonic client
-//! `cargo run --release --example floor -- ours` bazuck-local's server (Capabilities)
+//! `cargo run --release --example floor -- ours` bazbuck-local's server (Capabilities)
 //! `cargo run --release --example floor -- bulk [CONNS]` raw TCP bulk throughput:
 //!     the ceiling any download on CONNS loopback connections can reach
 
@@ -315,22 +315,22 @@ async fn h2_serve_tokio(mut s: tokio::net::TcpStream, msg: Vec<u8>) {
     }
 }
 
-/// bazuck-local's own server: hand-written HTTP/2 plus real routing.
+/// bazbuck-local's own server: hand-written HTTP/2 plus real routing.
 async fn ours() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("s");
-    let store = bazuck_local::store::Store::open(path, 1 << 30).map_err(|e| e.to_string())?;
+    let store = bazbuck_local::store::Store::open(path, 1 << 30).map_err(|e| e.to_string())?;
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = l.local_addr()?;
-    let svc = bazuck_local::rpc::Cache::new(store, Default::default(), Default::default());
+    let svc = bazbuck_local::rpc::Cache::new(store, Default::default(), Default::default());
     let never = std::future::pending();
-    tokio::spawn(bazuck_local::h2::serve(
+    tokio::spawn(bazbuck_local::h2::serve(
         l,
         std::sync::Arc::new(svc),
         never,
         Duration::ZERO,
     ));
-    caps_loop("bazuck-local server", addr).await
+    caps_loop("bazbuck-local server", addr).await
 }
 
 async fn caps_loop(

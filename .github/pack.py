@@ -3,7 +3,7 @@
 
 usage: pack.py TARGET OUT_DIR   (SOURCE_DATE_EPOCH sets every timestamp)
 
-Writes OUT_DIR/bazuck-local-vVERSION-TARGET.{tar.gz,zip}: a .zip for Windows,
+Writes OUT_DIR/bazbuck-local-vVERSION-TARGET.{tar.gz,zip}: a .zip for Windows,
 a .tar.gz elsewhere. Entries are sorted, owned by 0:0, and stamped with
 SOURCE_DATE_EPOCH, so the same binary always gives the same archive.
 """
@@ -18,7 +18,7 @@ import time
 import zipfile
 from pathlib import Path
 
-NAME = "bazuck-local"
+NAME = "bazbuck-local"
 DOCS = ["LICENSE-APACHE", "LICENSE-MIT", "README.md"]
 
 
