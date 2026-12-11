@@ -7,7 +7,7 @@ on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: [.github/workflows/release.yml, .github/pack.py, .github/install-zigbuild.sh]
+    paths: [.github/workflows/release.yml, .github/pack.py, .github/install-zigbuild.sh, .github/zig-macos-include/**]
   workflow_dispatch:
 
 concurrency:
