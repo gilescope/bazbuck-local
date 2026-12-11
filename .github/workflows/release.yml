@@ -7,7 +7,7 @@ on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: [.github/workflows/release.yml, .github/pack.py]
+    paths: [.github/workflows/release.yml, .github/pack.py, .github/install-zigbuild.sh]
   workflow_dispatch:
 
 concurrency:
@@ -27,9 +27,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: aarch64-apple-darwin, os: macos-latest }
-          # Cross-built on Apple silicon: Intel macOS runners are being retired.
-          - { target: x86_64-apple-darwin, os: macos-latest }
+          # macOS is cross-built on Linux with zig: hosted macOS runners are
+          # often unavailable, and Intel ones are being retired.
+          - { target: aarch64-apple-darwin, os: ubuntu-latest }
+          - { target: x86_64-apple-darwin, os: ubuntu-latest }
           # musl: one static binary per arch that runs on any distro.
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
@@ -48,6 +49,8 @@ jobs:
       - run: rustup toolchain install && rustup target add "$TARGET"
       - if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - if: contains(matrix.target, 'apple')
+        run: .github/install-zigbuild.sh
       - name: build
         run: |
           # Same commit -> same bytes: fixed timestamp, no machine paths.
@@ -63,9 +66,11 @@ jobs:
             # not link, so jemalloc's configure finds no atomics at all.
             export "CFLAGS_${TARGET//-/_}=-mno-outline-atomics"
           fi
-          cargo build --release --locked --target "$TARGET"
+          build=build
+          [[ "$TARGET" == *apple* ]] && build=zigbuild
+          cargo "$build" --release --locked --target "$TARGET"
       - name: smoke test
-        if: "!startsWith(matrix.target, 'x86_64-apple')"
+        if: "!contains(matrix.target, 'apple')"
         run: |
           exe=target/$TARGET/release/bazuck-local
           [[ "$TARGET" == *windows* ]] && exe+=.exe

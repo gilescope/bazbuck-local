@@ -42,17 +42,24 @@ jobs:
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
       - run: cargo test --all-targets --locked
 
-  test-macos:
-    runs-on: macos-latest
+  # Hosted macOS runners are often unavailable, so macOS is cross-built on
+  # Linux (zig): every target must compile, warnings as errors. The tests
+  # run on the developer's Mac.
+  build-macos:
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install
+      - run: rustup toolchain install && rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: .github/install-zigbuild.sh
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
-      - run: cargo test --all-targets --locked
+      - run: |
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo zigbuild --all-targets --locked --target "$t"
+          done
 
   test-windows:
     runs-on: windows-latest
@@ -70,7 +77,7 @@ jobs:
   # passes only when every job it needs succeeded (not skipped or cancelled).
   ci-ok:
     if: always()
-    needs: [lint, test-linux, test-macos, test-windows]
+    needs: [lint, test-linux, build-macos, test-windows]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

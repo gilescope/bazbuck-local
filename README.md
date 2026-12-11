@@ -2,8 +2,8 @@
 
 A local, cache-only [REAPI](https://github.com/bazelbuild/remote-apis) server for
 buck2 and Bazel. It replaces [bazel-remote](https://github.com/buchgr/bazel-remote) when the
-build and the cache run on the same machine. CI builds and tests it on macOS, Linux and
-Windows.
+build and the cache run on the same machine. CI tests it on Linux and Windows and
+cross-builds macOS (hosted macOS runners are scarce); macOS tests run locally.
 
 It serves the RPCs buck2 and Bazel use against a cache-only remote:
 `GetCapabilities`, `FindMissingBlobs`, `BatchUpdateBlobs`, `BatchReadBlobs`,
