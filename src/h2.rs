@@ -298,7 +298,7 @@ impl Reply {
     }
 
     /// Send one message of a streamed reply (a [`msg_buf`]). Waits while
-    /// [`SEND_AHEAD`] are still unsent, so a slow client throttles the reader.
+    /// `SEND_AHEAD` are still unsent, so a slow client throttles the reader.
     pub async fn send(&mut self, mut msg: Vec<u8>) -> Result<(), Status> {
         set_prefix(&mut msg);
         let sem = self

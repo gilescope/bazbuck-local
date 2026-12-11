@@ -1,7 +1,7 @@
 //! bazuck-local: a local, cache-only REAPI server for buck2 and Bazel.
 //!
-//! Speaks the eight RPCs buck2's OSS client uses against a cache-only
-//! platform, backed by a disk store with an in-memory LRU index. See
+//! Speaks the REAPI RPCs buck2 and Bazel use against a cache-only
+//! remote, backed by a disk store with an in-memory LRU index. See
 //! `README.md` for wiring and the design trade-offs.
 #![deny(missing_docs, rustdoc::broken_intra_doc_links)]
 

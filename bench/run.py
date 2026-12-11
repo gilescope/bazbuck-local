@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A/B bench: buck2 against a localhost REAPI cache (bazel-remote or bazuck-local).
+"""A/B bench (buck2 only): buck2 against a localhost REAPI cache (bazel-remote or bazuck-local).
 
 Each config is a (n actions, bytes per output) point on the synthetic tree in
 bench/tree. Per config: one cold build (misses + uploads), then R warm builds

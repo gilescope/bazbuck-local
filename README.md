@@ -2,12 +2,13 @@
 
 A local, cache-only [REAPI](https://github.com/bazelbuild/remote-apis) server for
 buck2 and Bazel. It replaces [bazel-remote](https://github.com/buchgr/bazel-remote) when the
-build and the cache run on the same machine. Builds on macOS, Linux and Windows; tested on
-macOS (Windows CI is configured but has not run yet).
+build and the cache run on the same machine. CI builds and tests it on macOS, Linux and
+Windows.
 
-It serves the eight RPCs buck2's OSS client uses against a cache-only platform:
+It serves the RPCs buck2 and Bazel use against a cache-only remote:
 `GetCapabilities`, `FindMissingBlobs`, `BatchUpdateBlobs`, `BatchReadBlobs`,
-ByteStream `Read`/`Write`, and `GetActionResult`/`UpdateActionResult`. It has no HTTP
+ByteStream `Read`/`Write`/`QueryWriteStatus`, and
+`GetActionResult`/`UpdateActionResult`. It has no HTTP
 API, no cloud backends, no Execution service and no `GetTree`.
 
 ## Run
@@ -18,14 +19,14 @@ target/release/bazuck-local --listen 127.0.0.1:9092 \
   --dir ~/.cache/bazuck-local --max-size 50G
 ```
 
-| flag          | default               | meaning                               |
-| ------------- | --------------------- | ------------------------------------- |
-| `--listen`    | `127.0.0.1:9092`      | gRPC address; loopback only (no TLS/auth) |
-| `--dir`       | `~/.cache/bazuck-local`| store directory (created `0700`)      |
-| `--max-size`  | `50G`                 | evict least-recently-used above this  |
-| `--max-blob`  | `8G`                  | refuse larger uploads                 |
-| `--max-batch` | `4M`                  | advertised `max_batch_total_size_bytes` |
-| `--chunk`     | `1M`                  | ByteStream read chunk                 |
+| flag          | default                 | meaning                                   |
+| ------------- | ----------------------- | ----------------------------------------- |
+| `--listen`    | `127.0.0.1:9092`        | gRPC address; loopback only (no TLS/auth) |
+| `--dir`       | `~/.cache/bazuck-local` | store directory (created `0700`)          |
+| `--max-size`  | `50G`                   | evict least-recently-used above this      |
+| `--max-blob`  | `8G`                    | refuse larger uploads                     |
+| `--max-batch` | `4M`                    | advertised `max_batch_total_size_bytes`   |
+| `--chunk`     | `1M`                    | ByteStream read chunk                     |
 
 ## Wire buck2
 
@@ -59,7 +60,7 @@ CommandExecutorConfig(
 bazel build --remote_cache=grpc://127.0.0.1:9092 //...
 ```
 
-Tested with Bazel 7.6: clean then rebuild is all remote cache hits, with full and
+Tested by hand with Bazel 7.6 (no automated Bazel test yet): clean then rebuild is all remote cache hits, with full and
 `--remote_download_minimal` downloads. Bazel uploads every blob by ByteStream, even
 small ones, so it makes more calls than buck2 for the same build. Remote execution,
 the remote downloader and compression are not served.
@@ -68,8 +69,8 @@ the remote downloader and compression are not served.
 
 - **Index in memory.** `FindMissingBlobs` and cache-hit validation never touch the disk.
 - **Hand-written HTTP/2 and protobuf; three runtime dependencies** (tokio, sha2,
-  and jemalloc off Windows; 19 crates in all, no proc-macros). The server speaks just the HTTP/2 that gRPC over
-  loopback needs: no TLS, no push, no priorities. Requests are decoded in place, so
+  and jemalloc off Windows; 19 crates in all on macOS, no proc-macros). The server
+  speaks just the HTTP/2 that gRPC over loopback needs: no TLS, no push, no priorities. Requests are decoded in place, so
   blob bytes go from the frame to the hasher and the store with no copy, and an
   ActionResult is stored as the exact bytes buck2 sent. Tests drive it with tonic,
   the client stack buck2 uses.

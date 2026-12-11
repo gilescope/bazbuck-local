@@ -1,7 +1,7 @@
-//! The REAPI surface buck2's OSS client dials for a cache-only remote:
+//! The REAPI surface buck2 and Bazel dial for a cache-only remote:
 //! Capabilities, CAS (FindMissing / BatchUpdate / BatchRead), ByteStream
 //! (Read / Write / QueryWriteStatus) and ActionCache. No Execution, no
-//! GetTree - buck2 never calls them against a cache-only platform.
+//! GetTree - neither client calls them against a cache-only remote.
 //!
 //! Requests are decoded in place ([`crate::pb`]) and responses encoded
 //! straight into the reply buffer: blob bytes are copied once, between the
@@ -304,7 +304,7 @@ impl h2::Service for Cache {
             Method::FindMissing => self.find_missing(&req).map(Some),
             Method::BatchUpdate => self.batch_update(req).await.map(Some),
             Method::BatchRead => self.batch_read(req).await.map(Some),
-            Method::GetTree => Err(Status::unimplemented("GetTree: buck2 does not call it")),
+            Method::GetTree => Err(Status::unimplemented("GetTree: not served (cache-only)")),
             Method::GetAr => self.get_action_result(&req).await.map(Some),
             Method::UpdateAr => self.update_action_result(&req).await.map(Some),
             Method::Read => self.read(&req, &mut reply).await.map(|()| None),
