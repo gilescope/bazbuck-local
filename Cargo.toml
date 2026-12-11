@@ -1,0 +1,35 @@
+[package]
+name = "bazuck-local"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+description = "Local, cache-only REAPI server for buck2 and Bazel (a bazel-remote replacement)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+sha2 = { version = "0.11.3", default-features = false }
+# No "macros": it pulls in syn at build time, and nothing here needs select!.
+tokio = { version = "1.52.3", features = ["io-util", "net", "rt", "signal", "sync", "time"] }
+
+# jemalloc returns idle memory to the OS (~10 s decay): 34 MiB idle after a
+# 2 GiB transfer vs 73 for macOS's allocator, same speed. Not on Windows:
+# tikv-jemallocator doesn't support MSVC, so Windows keeps the system heap.
+[target.'cfg(not(windows))'.dependencies]
+tikv-jemallocator = "0.7.0"
+
+# Tests and examples drive the server with tonic, the client stack buck2 uses.
+[dev-dependencies]
+bazel-remote-apis = "0.27.0"
+http = "1.4.2"
+http-body-util = "0.1.3"
+hyper = { version = "1.10.1", features = ["http2", "server"] }
+hyper-util = { version = "0.1.20", features = ["client-legacy", "http2", "tokio"] }
+prost = "0.14.4"
+tempfile = "3.27.0"
+tokio = { version = "1.52.3", features = ["macros", "rt-multi-thread"] }
+tokio-stream = "0.1.18"
+tonic = "0.14.6"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

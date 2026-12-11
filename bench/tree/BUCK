@@ -1,0 +1,18 @@
+# Synthetic ladder: N independent actions, each writing SIZE deterministic
+# bytes unique to (salt, i) so the CAS cannot dedupe them. Knobs:
+#   -c bench.n=N -c bench.size=BYTES -c bench.salt=S
+load(":defs.bzl", "blob")
+
+N = int(read_config("bench", "n", "100"))
+SIZE = int(read_config("bench", "size", "4096"))
+SALT = read_config("bench", "salt", "0")
+
+[
+    blob(name = "g{}".format(i), seed = "{}-{}".format(SALT, i), size = SIZE)
+    for i in range(N)
+]
+
+filegroup(
+    name = "all",
+    srcs = [":g{}".format(i) for i in range(N)],
+)

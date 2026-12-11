@@ -1,0 +1,18 @@
+# Serial chain of L links (-c bench.chain=L); build //chain:tail.
+load("//:defs.bzl", "link")
+
+L = int(read_config("bench", "chain", "100"))
+SIZE = int(read_config("bench", "size", "4096"))
+SALT = read_config("bench", "salt", "0")
+
+[
+    link(
+        name = "l{}".format(i),
+        prev = ":l{}".format(i - 1) if i > 0 else None,
+        seed = "{}-{}".format(SALT, i),
+        size = SIZE,
+    )
+    for i in range(L)
+]
+
+alias(name = "tail", actual = ":l{}".format(L - 1))
