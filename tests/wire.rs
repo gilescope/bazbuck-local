@@ -307,6 +307,134 @@ async fn ac_hit_requires_and_refreshes_its_closure() {
     assert_eq!(ac_lookup(&r, &action).await.unwrap(), action_result(&out));
 }
 
+/// buck2 uploads only the outputs `FindMissingBlobs` says are missing, so an
+/// output identical to an older build's is not sent again. Writing the
+/// result must make that old copy as recent as the result, or eviction takes
+/// it first and the result is dropped at its next lookup.
+#[tokio::test]
+async fn ac_write_refreshes_outputs_it_did_not_upload() {
+    // Above the segment threshold: each blob is its own file, evicted alone.
+    let blob = |i: u8| vec![i; 300 << 10];
+    let r = rig(5 * (300 << 10) - 1).await;
+    let old = Dig::of(&blob(0));
+    batch_put(&r, &[&blob(0), &blob(1), &blob(2)]).await;
+    let missing = cas(&r)
+        .find_missing_blobs(re::FindMissingBlobsRequest {
+            blob_digests: vec![rd(&old)],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .missing_blob_digests;
+    assert!(missing.is_empty(), "present, so buck2 does not upload it");
+    let action = Dig::of(b"action");
+    ac(&r)
+        .update_action_result(re::UpdateActionResultRequest {
+            action_digest: Some(rd(&action)),
+            action_result: Some(action_result(&old)),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    batch_put(&r, &[&blob(3), &blob(4)]).await;
+    r.store.evict();
+    assert_eq!(ac_lookup(&r, &action).await.unwrap(), action_result(&old));
+    assert!(
+        !r.store.has(&Dig::of(&blob(1))),
+        "the least recently used blob goes"
+    );
+}
+
+/// A result's files were made recent when it was written or last hit:
+/// another hit soon after, with nothing removed since, need not walk them
+/// again. A result can name thousands of files.
+#[tokio::test]
+async fn ac_hits_soon_after_do_not_touch_the_closure_again() {
+    let r = rig(1 << 30).await;
+    let out = Dig::of(b"output");
+    let action = Dig::of(b"action");
+    batch_put(&r, &[b"output"]).await;
+    ac(&r)
+        .update_action_result(re::UpdateActionResultRequest {
+            action_digest: Some(rd(&action)),
+            action_result: Some(action_result(&out)),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let touched = || {
+        r.store
+            .stats
+            .touched
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before = touched();
+    for _ in 0..3 {
+        assert_eq!(ac_lookup(&r, &action).await.unwrap(), action_result(&out));
+    }
+    assert_eq!(touched(), before, "hits inside the cool-off touched again");
+}
+
+/// Recency is relative: once half the store's size has been written or used
+/// since a result's files were made recent, they are no longer safe from
+/// the next eviction, and a hit makes them recent again, however soon.
+#[tokio::test]
+async fn ac_hit_after_much_activity_touches_the_closure_again() {
+    let r = rig(2 << 20).await;
+    let out = Dig::of(b"output");
+    let action = Dig::of(b"action");
+    batch_put(&r, &[b"output"]).await;
+    ac(&r)
+        .update_action_result(re::UpdateActionResultRequest {
+            action_digest: Some(rd(&action)),
+            action_result: Some(action_result(&out)),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let touched = || {
+        r.store
+            .stats
+            .touched
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before = touched();
+    let other: Vec<Vec<u8>> = (0..4u8).map(|i| vec![i; 300 << 10]).collect();
+    batch_put(&r, &other.iter().map(Vec::as_slice).collect::<Vec<_>>()).await;
+    ac_lookup(&r, &action).await.unwrap();
+    assert!(
+        touched() > before,
+        "a hit after 1.2 MB of 2 MB did not touch"
+    );
+}
+
+/// An entry removed other than by eviction (its file vanished, its write
+/// failed): a hit checks its files again, as one may be gone.
+#[tokio::test]
+async fn ac_hit_after_a_removal_checks_the_closure_again() {
+    let r = rig(1 << 30).await;
+    // Above the segment threshold, so it has its own file to lose.
+    let blob = vec![9u8; 300 << 10];
+    let out = Dig::of(&blob);
+    let action = Dig::of(b"action");
+    batch_put(&r, &[&blob]).await;
+    ac(&r)
+        .update_action_result(re::UpdateActionResultRequest {
+            action_digest: Some(rd(&action)),
+            action_result: Some(action_result(&out)),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    ac_lookup(&r, &action).await.unwrap();
+    let hex = out.key.hex();
+    std::fs::remove_file(r._dir.path().join("s/cas").join(&hex[..2]).join(&hex)).unwrap();
+    assert!(r.store.get(&out).unwrap().is_none(), "the store notices");
+    let err = ac_lookup(&r, &action).await.unwrap_err();
+    assert!(err.message().contains("evicted"), "{err}");
+}
+
 /// The output blob vanishes (eviction, disk cleanup) after the AC entry was
 /// written: the lookup must miss - and drop the entry - rather than promise
 /// a blob buck2 will fail to download.

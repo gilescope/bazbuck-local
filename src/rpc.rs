@@ -225,7 +225,36 @@ pub enum Method {
     QueryWrite,
 }
 
-type Memo = Mutex<HashMap<Key, Arc<[Dig]>>>;
+type Memo = Mutex<HashMap<Key, Closure>>;
+
+/// The blobs a stored result names, and when they were last made recent.
+#[derive(Clone)]
+struct Closure {
+    digs: Arc<[Dig]>,
+    /// [`Store::recency`] before they were.
+    touched: u64,
+    /// [`Store::removals`] before they were.
+    removals: u64,
+}
+
+impl Closure {
+    /// Touch `digs`; `None` if one is missing.
+    fn touch(store: &Store, digs: Arc<[Dig]>) -> Option<Self> {
+        let (touched, removals) = (store.recency(), store.removals());
+        store.touch_all(&digs).then_some(Self {
+            digs,
+            touched,
+            removals,
+        })
+    }
+
+    /// Still recent enough that no eviction reaches its blobs, and none
+    /// removed otherwise: every blob is present, and need not be touched.
+    /// A larger store goes longer between walks.
+    fn fresh(&self, store: &Store) -> bool {
+        self.removals == store.removals() && store.recent_since(self.touched)
+    }
+}
 
 enum Lookup {
     Hit(Vec<u8>),
@@ -639,11 +668,12 @@ impl Cache {
         Ok(out)
     }
 
-    fn memo(m: &Memo) -> std::sync::MutexGuard<'_, HashMap<Key, Arc<[Dig]>>> {
+    fn memo(m: &Memo) -> std::sync::MutexGuard<'_, HashMap<Key, Closure>> {
         m.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// AC lookup: read, validate and touch the closure.
+    /// AC lookup: read, validate and touch the closure, unless it is still
+    /// fresh (see [`Closure::fresh`]).
     fn lookup(store: &Store, memo: &Memo, key: Key) -> Lookup {
         let drop_entry = |why| {
             Self::memo(memo).remove(&key);
@@ -656,23 +686,23 @@ impl Cache {
             Err(_) => return drop_entry("ActionResult unreadable"),
         };
         let cached = Self::memo(memo).get(&key).cloned();
-        let closure = match cached {
-            Some(c) => c,
+        if cached.as_ref().is_some_and(|c| c.fresh(store)) {
+            return Lookup::Hit(bytes);
+        }
+        let digs = match cached {
+            Some(c) => c.digs,
             None => match Self::closure(store, &bytes) {
-                Ok(Some(c)) => {
-                    let c: Arc<[Dig]> = c.into();
-                    Self::memo(memo).insert(key, c.clone());
-                    c
-                }
+                Ok(Some(c)) => c.into(),
                 Ok(None) => return drop_entry("an output Tree blob is missing"),
                 Err(_) => return drop_entry("ActionResult does not decode"),
             },
         };
         // Touch the closure: buck2 may download it much later (deferred
         // materialization), so it must look freshly used to the evictor.
-        if !store.touch_all(&closure) {
+        let Some(closure) = Closure::touch(store, digs) else {
             return drop_entry("a referenced blob was evicted");
-        }
+        };
+        Self::memo(memo).insert(key, closure);
         Lookup::Hit(bytes)
     }
 
@@ -755,9 +785,24 @@ impl Cache {
             .ok_or_else(|| Status::invalid_argument("UpdateActionResult without action_result"))?;
         // Stored as sent: no decode/re-encode. Validated on lookup.
         let bytes = result.to_vec();
-        let store = self.store.clone();
-        sized(len64(bytes.len()), move || Ok(store.ac_put(&key, &bytes)?)).await?;
-        Self::memo(&self.closures).remove(&key);
+        let (store, memo) = (self.store.clone(), self.closures.clone());
+        sized(len64(bytes.len()), move || {
+            // buck2 uploads only what FindMissingBlobs reports missing, and
+            // `has` does not bump: an output identical to an older build's is
+            // only as recent as that build. Make the closure as recent as this
+            // result, or eviction takes it first and the result is dropped.
+            let closure = match Self::closure(&store, &bytes) {
+                Ok(Some(digs)) => Closure::touch(&store, digs.into()),
+                _ => None,
+            };
+            store.ac_put(&key, &bytes)?;
+            match closure {
+                Some(c) => Self::memo(&memo).insert(key, c),
+                None => Self::memo(&memo).remove(&key),
+            };
+            Ok(())
+        })
+        .await?;
         let mut out = msg_buf(result.len());
         out.extend_from_slice(result);
         Ok(out)
