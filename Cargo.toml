@@ -1,6 +1,6 @@
 [package]
 name = "bazbuck-local"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.100"
 description = "Local, cache-only REAPI server for buck2 and Bazel (a bazel-remote replacement)"
