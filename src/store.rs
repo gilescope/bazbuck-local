@@ -1439,6 +1439,46 @@ mod tests {
         assert!(s.stats.rescued.load(Relaxed) >= 1);
     }
 
+    /// What a build just uploaded outlives older data when the cap is first
+    /// reached, across a restart, with older entries read since: the next
+    /// checkout's build looks it up.
+    #[test]
+    fn eviction_keeps_fresh_action_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("s");
+        let opts = Opts {
+            max: 25_000,
+            small: 256 << 10,
+            seg_max: 2_000,
+            pending_max: 64 << 20,
+        };
+        let old: Vec<Vec<u8>> = (0..40u8).map(|i| vec![i; 400]).collect();
+        let s = Store::open_with(root.clone(), opts).unwrap();
+        for b in &old {
+            s.put(&Dig::of(b), b).unwrap();
+            s.flush_queue();
+        }
+        drop(s);
+        let s = Store::open_with(root, opts).unwrap();
+        for b in old.iter().step_by(3) {
+            s.get(&Dig::of(b)).unwrap().unwrap(); // a build's hits
+        }
+        let fresh: Vec<(Key, Vec<u8>)> = (0..40u8)
+            .map(|i| (Key::of(&[b'a', i]), vec![i ^ 0x55; 300]))
+            .collect();
+        for (k, v) in &fresh {
+            s.ac_put(k, v).unwrap();
+            s.flush_queue();
+        }
+        assert!(s.used() > 25_000, "over the cap, used {}", s.used());
+        s.evict();
+        s.flush_queue();
+        let lost: Vec<usize> = (0..fresh.len())
+            .filter(|&i| s.ac_get(&fresh[i].0).unwrap().is_none())
+            .collect();
+        assert!(lost.is_empty(), "fresh action results evicted: {lost:?}");
+    }
+
     #[test]
     fn vanished_file_is_forgotten_on_read() {
         let (_d, s) = open_files(1 << 20);

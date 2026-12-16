@@ -756,7 +756,17 @@ impl Cache {
         // Stored as sent: no decode/re-encode. Validated on lookup.
         let bytes = result.to_vec();
         let store = self.store.clone();
-        sized(len64(bytes.len()), move || Ok(store.ac_put(&key, &bytes)?)).await?;
+        sized(len64(bytes.len()), move || {
+            // buck2 uploads only what FindMissingBlobs reports missing, and
+            // `has` does not bump: an output identical to an older build's is
+            // only as recent as that build. Make the closure as recent as this
+            // result, or eviction takes it first and the result is dropped.
+            if let Ok(Some(closure)) = Self::closure(&store, &bytes) {
+                store.touch_all(&closure);
+            }
+            Ok(store.ac_put(&key, &bytes)?)
+        })
+        .await?;
         Self::memo(&self.closures).remove(&key);
         let mut out = msg_buf(result.len());
         out.extend_from_slice(result);

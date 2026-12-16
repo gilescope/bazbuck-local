@@ -307,6 +307,45 @@ async fn ac_hit_requires_and_refreshes_its_closure() {
     assert_eq!(ac_lookup(&r, &action).await.unwrap(), action_result(&out));
 }
 
+/// buck2 uploads only the outputs `FindMissingBlobs` says are missing, so an
+/// output identical to an older build's is not sent again. Writing the
+/// result must make that old copy as recent as the result, or eviction takes
+/// it first and the result is dropped at its next lookup.
+#[tokio::test]
+async fn ac_write_refreshes_outputs_it_did_not_upload() {
+    // Above the segment threshold: each blob is its own file, evicted alone.
+    let blob = |i: u8| vec![i; 300 << 10];
+    let r = rig(5 * (300 << 10) - 1).await;
+    let old = Dig::of(&blob(0));
+    batch_put(&r, &[&blob(0), &blob(1), &blob(2)]).await;
+    let missing = cas(&r)
+        .find_missing_blobs(re::FindMissingBlobsRequest {
+            blob_digests: vec![rd(&old)],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .missing_blob_digests;
+    assert!(missing.is_empty(), "present, so buck2 does not upload it");
+    let action = Dig::of(b"action");
+    ac(&r)
+        .update_action_result(re::UpdateActionResultRequest {
+            action_digest: Some(rd(&action)),
+            action_result: Some(action_result(&old)),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    batch_put(&r, &[&blob(3), &blob(4)]).await;
+    r.store.evict();
+    assert_eq!(ac_lookup(&r, &action).await.unwrap(), action_result(&old));
+    assert!(
+        !r.store.has(&Dig::of(&blob(1))),
+        "the least recently used blob goes"
+    );
+}
+
 /// The output blob vanishes (eviction, disk cleanup) after the AC entry was
 /// written: the lookup must miss - and drop the entry - rather than promise
 /// a blob buck2 will fail to download.
