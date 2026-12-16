@@ -119,8 +119,9 @@ pub struct Stats {
     pub vanished: AtomicU64,
     /// Blobs made recent by [`Store::touch_all`].
     pub touched: AtomicU64,
-    /// Passes that may remove entries (eviction, a vanished or abandoned
-    /// entry), counted before they remove any: see [`Store::removals`].
+    /// Entries removed other than by eviction of the least recent (vanished,
+    /// abandoned, recent past a segment's rescue budget), counted before they
+    /// are: see [`Store::removals`].
     pub removals: AtomicU64,
 }
 
@@ -179,6 +180,9 @@ pub struct Store {
     shards: Box<[Mutex<Shard>]>,
     segs: Mutex<BTreeMap<u32, SegInfo>>,
     clock: AtomicU64,
+    /// Bytes of every entry given a tick: an upper bound on what is more
+    /// recent than an entry, from its tick on. See [`Store::recent_since`].
+    recent_bytes: AtomicU64,
     /// Bytes on disk (segments incl. dead records, plus files) plus pending.
     used: AtomicU64,
     low: u64,
@@ -257,6 +261,7 @@ impl Store {
             shards: (0..256).map(|_| Mutex::default()).collect(),
             segs: Mutex::default(),
             clock: AtomicU64::new(0),
+            recent_bytes: AtomicU64::new(0),
             used: AtomicU64::new(0),
             // Evict down to 90%: a pass per byte over the cap would thrash.
             low: opts.max / 10 * 9,
@@ -315,7 +320,9 @@ impl Store {
         self.root.join("seg").join(format!("{id:08}"))
     }
 
-    fn tick(&self) -> u64 {
+    /// The next tick, for an entry of `size` bytes made recent.
+    fn tick(&self, size: u64) -> u64 {
+        self.recent_bytes.fetch_add(size, Relaxed);
         self.clock.fetch_add(1, Relaxed)
     }
 
@@ -390,7 +397,7 @@ impl Store {
         found.sort_unstable_by_key(|f| (f.0, f.1, f.2, f.3));
         let mut seal: BTreeMap<u32, u64> = BTreeMap::new();
         for (_, _, kind, key, size, loc) in found {
-            let tick = self.tick();
+            let tick = self.tick(size);
             if let Loc::Seg { seg, .. } = loc {
                 seal.insert(seg, tick + 1); // first tick after its last record
             }
@@ -508,7 +515,7 @@ impl Store {
             d.is_empty()
                 || match self.shard(&d.key).cas.get_mut(&d.key) {
                     Some(e) if e.size == d.size => {
-                        e.tick = self.tick();
+                        e.tick = self.tick(e.size);
                         self.stats.touched.fetch_add(1, Relaxed);
                         true
                     }
@@ -517,10 +524,23 @@ impl Store {
         })
     }
 
-    /// Changes whenever entries may have been removed, before they are: while
-    /// it stays the same, whatever was present still is.
+    /// Changes before an entry is removed other than by eviction of the
+    /// least recent.
     pub fn removals(&self) -> u64 {
         self.stats.removals.load(Relaxed)
+    }
+
+    /// A mark for [`Store::recent_since`].
+    pub fn recency(&self) -> u64 {
+        self.recent_bytes.load(Relaxed)
+    }
+
+    /// Whether entries made recent at `mark` are still safe from eviction,
+    /// which takes the least recent bytes down to 90% of the cap: less than
+    /// half the cap has been made more recent since. The margin covers the
+    /// segment sealed after them and what eviction rescues.
+    pub fn recent_since(&self, mark: u64) -> bool {
+        self.recency().saturating_sub(mark) < self.opts.max / 2
     }
 
     /// Look up, bump, and return where the bytes are.
@@ -530,7 +550,7 @@ impl Store {
         if size.is_some_and(|s| s != e.size) {
             return None;
         }
-        e.tick = self.tick();
+        e.tick = self.tick(e.size);
         Some((e.size, e.loc.clone()))
     }
 
@@ -729,7 +749,7 @@ impl Store {
         let map = shard.map(kind);
         if kind == Kind::Cas {
             if let Some(e) = map.get_mut(&key) {
-                e.tick = self.tick();
+                e.tick = self.tick(size);
                 drop(shard);
                 self.unpend(size);
                 return Ok(());
@@ -739,7 +759,7 @@ impl Store {
             key,
             Entry {
                 size,
-                tick: self.tick(),
+                tick: self.tick(size),
                 loc: Loc::Pending(data.clone()),
             },
         );
@@ -801,7 +821,7 @@ impl Store {
         let map = shard.map(kind);
         if kind == Kind::Cas {
             if let Some(e) = map.get_mut(&key) {
-                e.tick = self.tick();
+                e.tick = self.tick(size);
                 drop(shard);
                 let _ = fs::remove_file(tmp);
                 return Ok(());
@@ -817,7 +837,7 @@ impl Store {
             key,
             Entry {
                 size,
-                tick: self.tick(),
+                tick: self.tick(size),
                 loc: Loc::File,
             },
         );
@@ -978,7 +998,6 @@ impl Store {
         if self.used() <= self.opts.max {
             return (0, 0);
         }
-        self.stats.removals.fetch_add(1, Relaxed);
         // Candidates oldest-first: each file entry by its tick, each sealed
         // segment by the tick it was sealed at.
         enum Cand {
@@ -1083,6 +1102,11 @@ impl Store {
             let map = shard.map(kind);
             if matches!(map.get(&key).map(|e| &e.loc), Some(Loc::Seg { seg, off: o }) if *seg == id && *o == off)
             {
+                if tick >= sealed_at {
+                    // Recent, past the rescue budget: not what eviction by
+                    // recency takes, so a hit must look again.
+                    self.stats.removals.fetch_add(1, Relaxed);
+                }
                 map.remove(&key);
                 evicted += 1;
             }
@@ -1452,6 +1476,35 @@ mod tests {
         );
         assert!(s.has(&Dig::of(&blobs[7])));
         assert!(s.stats.rescued.load(Relaxed) >= 1);
+    }
+
+    /// Segment eviction rescues entries used since sealing only up to half
+    /// the segment: one evicted past that was recent, which eviction by
+    /// recency alone never removes, so it counts as a removal.
+    #[test]
+    fn evicting_a_recent_entry_past_the_rescue_budget_is_a_removal() {
+        // Each record is 49 + 400 bytes; seg_max 1700 seals after four.
+        let (_d, s) = open_opts(2000, 256 << 10, 1700);
+        let blobs: Vec<Vec<u8>> = (0..9u8).map(|i| vec![i; 400]).collect();
+        for b in &blobs[..4] {
+            s.put(&Dig::of(b), b).unwrap();
+            s.flush_queue();
+        }
+        s.put(&Dig::of(&blobs[4]), &blobs[4]).unwrap(); // seals the first
+        s.flush_queue();
+        for b in &blobs[..4] {
+            s.get(&Dig::of(b)).unwrap().unwrap(); // all four used since
+        }
+        let before = s.removals();
+        for b in &blobs[5..] {
+            s.put(&Dig::of(b), b).unwrap();
+            s.flush_queue();
+        }
+        s.evict();
+        s.flush_queue();
+        let gone = blobs[..4].iter().filter(|b| !s.has(&Dig::of(b))).count();
+        assert!(gone > 0, "the rescue budget covered all four");
+        assert_ne!(s.removals(), before, "a recent entry went unannounced");
     }
 
     /// What a build just uploaded outlives older data when the cap is first

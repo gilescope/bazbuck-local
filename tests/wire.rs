@@ -376,8 +376,41 @@ async fn ac_hits_soon_after_do_not_touch_the_closure_again() {
     assert_eq!(touched(), before, "hits inside the cool-off touched again");
 }
 
-/// Once anything was removed from the store, a hit checks its files again:
-/// one may be gone.
+/// Recency is relative: once half the store's size has been written or used
+/// since a result's files were made recent, they are no longer safe from
+/// the next eviction, and a hit makes them recent again, however soon.
+#[tokio::test]
+async fn ac_hit_after_much_activity_touches_the_closure_again() {
+    let r = rig(2 << 20).await;
+    let out = Dig::of(b"output");
+    let action = Dig::of(b"action");
+    batch_put(&r, &[b"output"]).await;
+    ac(&r)
+        .update_action_result(re::UpdateActionResultRequest {
+            action_digest: Some(rd(&action)),
+            action_result: Some(action_result(&out)),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let touched = || {
+        r.store
+            .stats
+            .touched
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before = touched();
+    let other: Vec<Vec<u8>> = (0..4u8).map(|i| vec![i; 300 << 10]).collect();
+    batch_put(&r, &other.iter().map(Vec::as_slice).collect::<Vec<_>>()).await;
+    ac_lookup(&r, &action).await.unwrap();
+    assert!(
+        touched() > before,
+        "a hit after 1.2 MB of 2 MB did not touch"
+    );
+}
+
+/// An entry removed other than by eviction (its file vanished, its write
+/// failed): a hit checks its files again, as one may be gone.
 #[tokio::test]
 async fn ac_hit_after_a_removal_checks_the_closure_again() {
     let r = rig(1 << 30).await;

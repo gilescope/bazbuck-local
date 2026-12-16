@@ -10,7 +10,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
 use crate::digest::{len64, Dig, Key};
 use crate::h2::{self, msg_buf, Body, Msg, Reply, Status};
@@ -26,9 +25,6 @@ pub struct Config {
     pub chunk: usize,
     /// Largest blob accepted; bigger uploads are refused, not stored.
     pub max_blob: u64,
-    /// A hit this soon after its result's files were made recent, with
-    /// nothing removed since, does not walk them again.
-    pub touch_cooloff: Duration,
 }
 
 impl Default for Config {
@@ -37,7 +33,6 @@ impl Default for Config {
             max_batch: 4 << 20,
             chunk: 1 << 20,
             max_blob: 8 << 30,
-            touch_cooloff: Duration::from_secs(60),
         }
     }
 }
@@ -236,7 +231,8 @@ type Memo = Mutex<HashMap<Key, Closure>>;
 #[derive(Clone)]
 struct Closure {
     digs: Arc<[Dig]>,
-    touched: Instant,
+    /// [`Store::recency`] before they were.
+    touched: u64,
     /// [`Store::removals`] before they were.
     removals: u64,
 }
@@ -244,18 +240,19 @@ struct Closure {
 impl Closure {
     /// Touch `digs`; `None` if one is missing.
     fn touch(store: &Store, digs: Arc<[Dig]>) -> Option<Self> {
-        let removals = store.removals();
-        store.touch_all(&digs).then(|| Self {
+        let (touched, removals) = (store.recency(), store.removals());
+        store.touch_all(&digs).then_some(Self {
             digs,
-            touched: Instant::now(),
+            touched,
             removals,
         })
     }
 
-    /// Touched within `cooloff` and nothing removed since: every blob is
-    /// present, and recent enough that no eviction reaches it first.
-    fn fresh(&self, store: &Store, cooloff: Duration) -> bool {
-        self.removals == store.removals() && self.touched.elapsed() < cooloff
+    /// Still recent enough that no eviction reaches its blobs, and none
+    /// removed otherwise: every blob is present, and need not be touched.
+    /// A larger store goes longer between walks.
+    fn fresh(&self, store: &Store) -> bool {
+        self.removals == store.removals() && store.recent_since(self.touched)
     }
 }
 
@@ -675,9 +672,9 @@ impl Cache {
         m.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// AC lookup: read, validate and touch the closure, unless that was
-    /// done within `cooloff` (see [`Closure::fresh`]).
-    fn lookup(store: &Store, memo: &Memo, key: Key, cooloff: Duration) -> Lookup {
+    /// AC lookup: read, validate and touch the closure, unless it is still
+    /// fresh (see [`Closure::fresh`]).
+    fn lookup(store: &Store, memo: &Memo, key: Key) -> Lookup {
         let drop_entry = |why| {
             Self::memo(memo).remove(&key);
             store.ac_drop(&key);
@@ -689,7 +686,7 @@ impl Cache {
             Err(_) => return drop_entry("ActionResult unreadable"),
         };
         let cached = Self::memo(memo).get(&key).cloned();
-        if cached.as_ref().is_some_and(|c| c.fresh(store, cooloff)) {
+        if cached.as_ref().is_some_and(|c| c.fresh(store)) {
             return Lookup::Hit(bytes);
         }
         let digs = match cached {
@@ -751,9 +748,8 @@ impl Cache {
             .ok_or_else(|| Status::invalid_argument("missing action_digest"))?;
         let key = pb::digest(d)?.key;
         let (store, memo) = (self.store.clone(), self.closures.clone());
-        let cooloff = self.cfg.touch_cooloff;
         // AC entries and output Trees are small: inline (see INLINE).
-        match sized(0, move || Ok(Self::lookup(&store, &memo, key, cooloff))).await? {
+        match sized(0, move || Ok(Self::lookup(&store, &memo, key))).await? {
             Lookup::Hit(bytes) => {
                 self.stats.ac_hits.fetch_add(1, Relaxed);
                 let mut out = msg_buf(bytes.len());
