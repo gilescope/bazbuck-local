@@ -117,6 +117,11 @@ pub struct Stats {
     pub rescued: AtomicU64,
     /// Indexed entries whose bytes were missing or the wrong size on read.
     pub vanished: AtomicU64,
+    /// Blobs made recent by [`Store::touch_all`].
+    pub touched: AtomicU64,
+    /// Passes that may remove entries (eviction, a vanished or abandoned
+    /// entry), counted before they remove any: see [`Store::removals`].
+    pub removals: AtomicU64,
 }
 
 /// Tunables; `Opts::new(max)` gives the production defaults.
@@ -504,11 +509,18 @@ impl Store {
                 || match self.shard(&d.key).cas.get_mut(&d.key) {
                     Some(e) if e.size == d.size => {
                         e.tick = self.tick();
+                        self.stats.touched.fetch_add(1, Relaxed);
                         true
                     }
                     _ => false,
                 }
         })
+    }
+
+    /// Changes whenever entries may have been removed, before they are: while
+    /// it stays the same, whatever was present still is.
+    pub fn removals(&self) -> u64 {
+        self.stats.removals.load(Relaxed)
     }
 
     /// Look up, bump, and return where the bytes are.
@@ -524,6 +536,7 @@ impl Store {
 
     /// Drop an entry whose bytes turned out missing or wrong.
     fn forget(&self, kind: Kind, key: &Key) {
+        self.stats.removals.fetch_add(1, Relaxed);
         let removed = self.shard(key).map(kind).remove(key);
         if let Some(e) = removed {
             if matches!(e.loc, Loc::File) {
@@ -949,6 +962,7 @@ impl Store {
             let map = shard.map(j.kind);
             if matches!(map.get(&j.key).map(|e| &e.loc), Some(Loc::Pending(d)) if Arc::ptr_eq(d, &j.data))
             {
+                self.stats.removals.fetch_add(1, Relaxed);
                 let e = map.remove(&j.key).expect("checked above");
                 self.used.fetch_sub(e.size, Relaxed);
             }
@@ -964,6 +978,7 @@ impl Store {
         if self.used() <= self.opts.max {
             return (0, 0);
         }
+        self.stats.removals.fetch_add(1, Relaxed);
         // Candidates oldest-first: each file entry by its tick, each sealed
         // segment by the tick it was sealed at.
         enum Cand {

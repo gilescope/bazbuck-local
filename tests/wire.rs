@@ -346,6 +346,62 @@ async fn ac_write_refreshes_outputs_it_did_not_upload() {
     );
 }
 
+/// A result's files were made recent when it was written or last hit:
+/// another hit soon after, with nothing removed since, need not walk them
+/// again. A result can name thousands of files.
+#[tokio::test]
+async fn ac_hits_soon_after_do_not_touch_the_closure_again() {
+    let r = rig(1 << 30).await;
+    let out = Dig::of(b"output");
+    let action = Dig::of(b"action");
+    batch_put(&r, &[b"output"]).await;
+    ac(&r)
+        .update_action_result(re::UpdateActionResultRequest {
+            action_digest: Some(rd(&action)),
+            action_result: Some(action_result(&out)),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let touched = || {
+        r.store
+            .stats
+            .touched
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before = touched();
+    for _ in 0..3 {
+        assert_eq!(ac_lookup(&r, &action).await.unwrap(), action_result(&out));
+    }
+    assert_eq!(touched(), before, "hits inside the cool-off touched again");
+}
+
+/// Once anything was removed from the store, a hit checks its files again:
+/// one may be gone.
+#[tokio::test]
+async fn ac_hit_after_a_removal_checks_the_closure_again() {
+    let r = rig(1 << 30).await;
+    // Above the segment threshold, so it has its own file to lose.
+    let blob = vec![9u8; 300 << 10];
+    let out = Dig::of(&blob);
+    let action = Dig::of(b"action");
+    batch_put(&r, &[&blob]).await;
+    ac(&r)
+        .update_action_result(re::UpdateActionResultRequest {
+            action_digest: Some(rd(&action)),
+            action_result: Some(action_result(&out)),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    ac_lookup(&r, &action).await.unwrap();
+    let hex = out.key.hex();
+    std::fs::remove_file(r._dir.path().join("s/cas").join(&hex[..2]).join(&hex)).unwrap();
+    assert!(r.store.get(&out).unwrap().is_none(), "the store notices");
+    let err = ac_lookup(&r, &action).await.unwrap_err();
+    assert!(err.message().contains("evicted"), "{err}");
+}
+
 /// The output blob vanishes (eviction, disk cleanup) after the AC entry was
 /// written: the lookup must miss - and drop the entry - rather than promise
 /// a blob buck2 will fail to download.
