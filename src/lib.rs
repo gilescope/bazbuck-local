@@ -11,6 +11,7 @@ pub mod h2;
 mod hpack;
 pub mod pb;
 mod pool;
+pub mod prune;
 pub mod rpc;
 pub mod store;
 
