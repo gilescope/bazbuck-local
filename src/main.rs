@@ -14,6 +14,7 @@ use bazbuck_local::{bail, ensure, h2, parse_size};
 const USAGE: &str = "\
 usage: bazbuck-local [--listen ADDR] [--dir DIR] [--max-size SIZE] [--max-blob SIZE]
                    [--max-batch SIZE] [--chunk SIZE]
+       bazbuck-local prune SIZE [--dir DIR]
 
   --listen     gRPC address, loopback only (default 127.0.0.1:9092)
   --dir        store directory           (default ~/.cache/bazbuck-local)
@@ -21,6 +22,9 @@ usage: bazbuck-local [--listen ADDR] [--dir DIR] [--max-size SIZE] [--max-blob S
   --max-blob   refuse larger uploads     (default 8G)
   --max-batch  advertised batch limit    (default 4M)
   --chunk      ByteStream read chunk     (default 1M)
+
+`prune` evicts least recently used entries until the store holds SIZE, then
+exits; a running server does it for it. The server's --max-size still holds.
 SIZE takes K/M/G/T binary suffixes.";
 
 struct Args {
@@ -30,15 +34,34 @@ struct Args {
     cfg: Config,
 }
 
-fn parse_args() -> Result<Args> {
+fn default_dir() -> PathBuf {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    home.map(PathBuf::from)
+        .unwrap_or_default()
+        .join(".cache")
+        .join("bazbuck-local")
+}
+
+/// `prune SIZE [--dir DIR]`, as (dir, size).
+fn parse_prune() -> Result<(PathBuf, u64)> {
+    let mut it = std::env::args().skip(2);
+    let val = it
+        .next()
+        .with_context(|| format!("prune needs a SIZE\n\n{USAGE}"))?;
+    let size = parse_size(&val)
+        .with_context(|| format!("prune {val:?}: expected a size like 300G or 4096"))?;
+    let dir = match (it.next().as_deref(), it.next(), it.next()) {
+        (None, ..) => default_dir(),
+        (Some("--dir"), Some(dir), None) => dir.into(),
+        _ => bail!("prune takes SIZE and an optional --dir DIR\n\n{USAGE}"),
+    };
+    Ok((dir, size))
+}
+
+fn parse_args() -> Result<Args> {
     let mut a = Args {
         listen: "127.0.0.1:9092".parse()?,
-        dir: home
-            .map(PathBuf::from)
-            .unwrap_or_default()
-            .join(".cache")
-            .join("bazbuck-local"),
+        dir: default_dir(),
         max_size: 50 << 30,
         cfg: Config::default(),
     };
@@ -83,6 +106,11 @@ fn parse_args() -> Result<Args> {
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("prune") {
+        let (dir, size) = parse_prune()?;
+        println!("{}", bazbuck_local::prune::prune(&dir, size)?);
+        return Ok(());
+    }
     let a = parse_args()?;
     // One async thread: measured no faster with more (the work per call is
     // microseconds), and it leaves the cores to buck2. Big IO goes to the
@@ -105,6 +133,10 @@ async fn serve(a: Args) -> Result<()> {
         t.elapsed()
     );
     tokio::spawn(store.clone().run_evictor());
+    tokio::spawn(bazbuck_local::prune::serve(
+        store.clone(),
+        Duration::from_secs(1),
+    ));
 
     let stats = Arc::new(RpcStats::default());
     let listener = tokio::net::TcpListener::bind(a.listen)
