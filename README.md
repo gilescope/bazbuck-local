@@ -37,6 +37,17 @@ target/release/bazbuck-local --listen 127.0.0.1:9092 \
 | `--max-batch` | `4M`                    | advertised `max_batch_total_size_bytes`   |
 | `--chunk`     | `1M`                    | ByteStream read chunk                     |
 
+### Prune
+
+```sh
+bazbuck-local prune 300G
+```
+
+Evicts least recently used entries until the store holds 300 GiB, then
+exits. A store has one owning process (`lock` in the store), so when a
+server has it open, `prune` asks the server to do it. `--max-size` still
+holds afterwards, so a store pruned below it grows back.
+
 ## Wire buck2
 
 `.buckconfig.local`:

@@ -192,6 +192,11 @@ pub struct Store {
     tx: Mutex<Option<mpsc::Sender<Job>>>,
     writer: Mutex<Option<std::thread::JoinHandle<()>>>,
     evict_wake: tokio::sync::Notify,
+    /// One eviction pass at a time: a pass and a prune would both take a
+    /// segment.
+    evicting: Mutex<()>,
+    /// Locked while open: see [`LOCK`].
+    _owner: fs::File,
     /// Counters.
     pub stats: Stats,
 }
@@ -245,6 +250,7 @@ impl Store {
     /// starting the writer thread. Blocking: call before serving.
     pub fn open_with(root: PathBuf, opts: Opts) -> Result<Arc<Self>> {
         create_private_dir(&root)?;
+        let owner = own(&root)?;
         let tmp = root.join("tmp");
         if tmp.exists() {
             fs::remove_dir_all(&tmp)
@@ -271,6 +277,8 @@ impl Store {
             tx: Mutex::new(None),
             writer: Mutex::new(None),
             evict_wake: tokio::sync::Notify::new(),
+            evicting: Mutex::new(()),
+            _owner: owner,
             stats: Stats::default(),
             opts,
             root,
@@ -292,6 +300,11 @@ impl Store {
         if let Some(h) = lock(&self.writer).take() {
             let _ = h.join();
         }
+    }
+
+    /// The store's directory.
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// Bytes counted against the cap.
@@ -998,6 +1011,17 @@ impl Store {
         if self.used() <= self.opts.max {
             return (0, 0);
         }
+        self.evict_down(self.low)
+    }
+
+    /// Evict until usage is at most `size`, whatever the cap: `prune`.
+    /// Returns (entries, bytes) freed. Blocking.
+    pub fn evict_to(&self, size: u64) -> (u64, u64) {
+        self.evict_down(size)
+    }
+
+    fn evict_down(&self, low: u64) -> (u64, u64) {
+        let _one = lock(&self.evicting);
         // Candidates oldest-first: each file entry by its tick, each sealed
         // segment by the tick it was sealed at.
         enum Cand {
@@ -1023,7 +1047,7 @@ impl Store {
         cands.sort_unstable_by_key(|c| (c.0, c.1, c.2));
         let (mut n, mut freed) = (0u64, 0u64);
         for (tick, _, _, c) in cands {
-            if self.used() <= self.low {
+            if self.used() <= low {
                 break;
             }
             match c {
@@ -1251,6 +1275,33 @@ pub fn read_full(f: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
     Ok(n)
 }
 
+/// The file a store's owner holds locked, beside its data.
+pub const LOCK: &str = "lock";
+
+/// Takes `root`'s [`LOCK`]: opening clears `tmp`, where an owner's uploads in
+/// flight are, so a store has one owning process at a time. Released when
+/// the process ends, however it ends.
+fn own(root: &Path) -> Result<fs::File> {
+    let path = root.join(LOCK);
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("open {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => bail!(
+            "{} is in use by another bazbuck-local; one process at a time owns a store \
+             (to shrink a served store, `bazbuck-local prune SIZE` asks its server)",
+            root.display()
+        ),
+        Err(fs::TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("lock {}", path.display()))
+        }
+    }
+}
+
 fn create_private_dir(p: &Path) -> Result<()> {
     fs::create_dir_all(p).with_context(|| format!("create store dir {}", p.display()))?;
     #[cfg(unix)]
@@ -1435,6 +1486,41 @@ mod tests {
     }
 
     #[test]
+    fn evict_to_brings_usage_down_to_the_size_asked() {
+        let (_d, s) = open_files(1 << 20);
+        let blobs: Vec<Vec<u8>> = (0..5u8).map(|i| vec![i; 300]).collect();
+        for b in &blobs {
+            s.put(&Dig::of(b), b).unwrap();
+        }
+        s.get(&Dig::of(&blobs[0])).unwrap().unwrap(); // touch the oldest
+        assert_eq!(s.evict(), (0, 0), "under its cap, nothing goes");
+        let (n, freed) = s.evict_to(700);
+        assert_eq!((n, freed), (3, 900));
+        assert!(s.used() <= 700, "used {}", s.used());
+        assert!(
+            s.has(&Dig::of(&blobs[0])),
+            "recently read blob must survive"
+        );
+        assert!(!s.has(&Dig::of(&blobs[1])), "LRU blob must go first");
+    }
+
+    /// Opening clears `tmp`, where a server's uploads in flight are: one
+    /// process at a time, or the second deletes the first's uploads.
+    #[test]
+    fn a_store_has_one_owner_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("s");
+        let s = Store::open(root.clone(), 1 << 20).unwrap();
+        let err = Store::open(root.clone(), 1 << 20)
+            .err()
+            .expect("second open refused");
+        assert!(err.to_string().contains("in use"), "{err}");
+        s.flush();
+        drop(s);
+        Store::open(root, 1 << 20).unwrap();
+    }
+
+    #[test]
     fn has_does_not_bump_recency() {
         let (_d, s) = open_files(700);
         let (a, b, c) = (vec![1u8; 300], vec![2u8; 300], vec![3u8; 300]);
@@ -1526,6 +1612,7 @@ mod tests {
             s.put(&Dig::of(b), b).unwrap();
             s.flush_queue();
         }
+        s.flush(); // ends the writer, which holds the store open
         drop(s);
         let s = Store::open_with(root, opts).unwrap();
         for b in old.iter().step_by(3) {
@@ -1562,7 +1649,7 @@ mod tests {
     fn foreign_files_are_removed_by_the_scan() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("s");
-        drop(Store::open(root.clone(), 1 << 20).unwrap());
+        Store::open(root.clone(), 1 << 20).unwrap().flush();
         let upper = Key::of(b"x").hex().to_ascii_uppercase();
         let shard = root.join("cas").join(upper[..2].to_ascii_lowercase());
         fs::write(shard.join(&upper), b"x").unwrap();
