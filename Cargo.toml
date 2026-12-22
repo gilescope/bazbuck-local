@@ -15,7 +15,7 @@ tokio = { version = "1.52.3", features = ["io-util", "net", "rt", "signal", "syn
 # 2 GiB transfer vs 73 for macOS's allocator, same speed. Not on Windows:
 # tikv-jemallocator doesn't support MSVC, so Windows keeps the system heap.
 [target.'cfg(not(windows))'.dependencies]
-tikv-jemallocator = "0.7.0"
+tikv-jemallocator = "0.8.0"
 
 # Tests and examples drive the server with tonic, the client stack buck2 uses.
 [dev-dependencies]
